@@ -293,7 +293,9 @@ pollSTM (Async _ w) = (Just <$> w) `orElse` return Nothing
 -- and the handler is blocking.
 {-# INLINE cancel #-}
 cancel :: Async a -> IO ()
-cancel a@(Async t _) = throwTo t AsyncCancelled <* waitCatch a
+cancel a@(Async t _) = do
+  tid <- myThreadId
+  throwTo t (AsyncCancelled tid) <* waitCatch a
 
 -- | Cancel multiple asynchronous actions by throwing the @AsyncCancelled@
 -- exception to each of them in turn, then waiting for all the `Async` threads
@@ -302,11 +304,12 @@ cancel a@(Async t _) = throwTo t AsyncCancelled <* waitCatch a
 -- @since 2.2.5
 cancelMany :: [Async a] -> IO ()
 cancelMany as = do
-  mapM_ (\(Async t _) -> throwTo t AsyncCancelled) as
+  tid <- myThreadId
+  mapM_ (\(Async t _) -> throwTo t (AsyncCancelled tid)) as
   mapM_ waitCatch as
 
 -- | The exception thrown by `cancel` to terminate a thread.
-data AsyncCancelled = AsyncCancelled
+data AsyncCancelled = AsyncCancelled ThreadId
   deriving (Show, Eq
 #if __GLASGOW_HASKELL__ < 710
     ,Typeable
@@ -575,7 +578,7 @@ link2Only shouldThrow left@(Async tl _)  right@(Async tr _) =
 
 isCancel :: SomeException -> Bool
 isCancel e
-  | Just AsyncCancelled <- fromException e = True
+  | Just (AsyncCancelled _) <- fromException e = True
   | otherwise = False
 
 
@@ -721,6 +724,7 @@ concurrently' left right collect = do
         let tryAgain f = f `catch` \BlockedIndefinitelyOnMVar -> f
 
             stop = do
+                tid <- myThreadId
                 -- kill right before left, to match the semantics of
                 -- the version using withAsync. (#27)
                 uninterruptibleMask_ $ do
@@ -731,8 +735,8 @@ concurrently' left right collect = do
                   -- putMVar.
                   when (count' > 0) $
                     void $ forkIO $ do
-                      throwTo rid AsyncCancelled
-                      throwTo lid AsyncCancelled
+                      throwTo rid (AsyncCancelled tid)
+                      throwTo lid (AsyncCancelled tid)
                   -- ensure the children are really dead
                   replicateM_ count' (tryAgain $ takeMVar done)
 
